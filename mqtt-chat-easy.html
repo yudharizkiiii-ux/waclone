@@ -783,7 +783,7 @@
           ` : ''}
         `;
       }
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
     }
 
     // --- Geolocation & Map Actions ---
@@ -980,7 +980,7 @@
         ${type === 'live' ? 'Pelacakan Lokasi Terkini (Live Location)' : 'Peta Lokasi'}
       `;
       document.getElementById('map-modal-coordinates').innerText = `Koordinat: ${lat.toFixed(6)}, ${lng.toFixed(6)}`;
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
 
       setTimeout(() => {
         if (!mapInstance) {
@@ -1409,7 +1409,7 @@
           </div>
         `;
       }
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
     }
 
     function renderChatsList() {
@@ -1498,7 +1498,7 @@
           </button>
         `;
       }).join('');
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
     }
 
     function renderActiveRoomHeader() {
@@ -1681,7 +1681,7 @@
       }
 
       container.scrollTop = container.scrollHeight;
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
     }
 
     // --- MQTT Connection ---
@@ -2153,7 +2153,7 @@
           }, 2000);
         });
       }
-      lucide.createIcons();
+      if (typeof lucide !== 'undefined' && lucide.createIcons) { lucide.createIcons(); }
     }
 
     function playAudio(msgId, base64Data) {
@@ -2327,10 +2327,20 @@
     }
 
     // --- On Load ---
-    window.addEventListener('load', () => {
-      initUI();
-      connectMQTT();
-    });
+    function startApp() {
+      try {
+        initUI();
+        connectMQTT();
+      } catch (e) {
+        console.error("App start error:", e);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      window.addEventListener('DOMContentLoaded', startApp);
+    } else {
+      startApp();
+    }
   </script>
 </body>
 </html>
