@@ -6,7 +6,10 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2005/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>💬</text></svg>" />
   <title>MQTT Easy Chat - WhatsApp Style</title>
   
-  <!-- Tailwind CSS CDN -->
+  <!-- Compiled Tailwind CSS & Index CSS -->
+  <link rel="stylesheet" href="/src/index.css">
+  
+  <!-- Tailwind CSS CDN Fallback -->
   <script src="https://cdn.tailwindcss.com"></script>
   <!-- Tailwind Configuration -->
   <script>
@@ -44,8 +47,15 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 
   <style>
-    body {
+    html, body {
+      height: 100vh;
+      width: 100vw;
+      margin: 0;
+      padding: 0;
+      background-color: #0b141a;
+      color: #e9edef;
       font-family: 'Inter', sans-serif;
+      overflow: hidden;
     }
     h1, h2, h3, h4, h5, h6 {
       font-family: 'Outfit', sans-serif;
@@ -96,7 +106,7 @@
     }
   </style>
 </head>
-<body class="bg-gray-950 text-gray-100 min-h-screen overflow-hidden antialiased selection:bg-[#00a884]/30 selection:text-white">
+<body class="bg-[#0b141a] text-gray-100 min-h-screen overflow-hidden antialiased selection:bg-[#00a884]/30 selection:text-white">
 
   <div class="flex h-screen w-screen overflow-hidden bg-chat-bg">
     
@@ -416,17 +426,34 @@
     }
     let soundEnabled = localStorage.getItem('mqtt_chat_sound') !== 'false';
     
-    let rooms = JSON.parse(localStorage.getItem('mqtt_chat_rooms')) || [
-      { id: 'general', name: 'General Lounge', description: 'Grup utama obrolan MQTT.' },
-      { id: 'tech', name: 'Tech & Code', description: 'Ruang diskusi pemograman dan teknologi.' },
-      { id: 'random', name: 'Random Fun', description: 'Ruang santai berbagi candaan dan meme.' }
-    ];
+    let rooms = [];
+    try {
+      const raw = localStorage.getItem('mqtt_chat_rooms');
+      rooms = raw ? JSON.parse(raw) : [];
+    } catch(e) { rooms = []; }
+    if (!Array.isArray(rooms) || rooms.length === 0) {
+      rooms = [
+        { id: 'general', name: 'General Lounge', description: 'Grup utama obrolan MQTT.' },
+        { id: 'tech', name: 'Tech & Code', description: 'Ruang diskusi pemograman dan teknologi.' },
+        { id: 'random', name: 'Random Fun', description: 'Ruang santai berbagi candaan mees.' }
+      ];
+    }
     let activeRoom = rooms[0].id;
-    let messages = JSON.parse(localStorage.getItem('mqtt_chat_messages')) || {};
+
+    let messages = {};
+    try {
+      const raw = localStorage.getItem('mqtt_chat_messages');
+      messages = raw ? JSON.parse(raw) : {};
+    } catch(e) { messages = {}; }
     
     let activeTab = 'chat'; // 'updates' | 'calls' | 'communities' | 'chat' | 'you'
     let mobileView = 'list'; // 'list' | 'chat'
-    let dms = JSON.parse(localStorage.getItem('mqtt_chat_dms')) || [];
+
+    let dms = [];
+    try {
+      const raw = localStorage.getItem('mqtt_chat_dms');
+      dms = raw ? JSON.parse(raw) : [];
+    } catch(e) { dms = []; }
     
     let client = null;
     let onlineUsers = {}; // { [roomId]: [ {username, avatar, lastSeen} ] }
