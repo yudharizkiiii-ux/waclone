@@ -56,10 +56,10 @@ const AVATARS = [
 ];
 
 const DEFAULT_BROKERS = [
-  { name: 'Local Network Broker (Offline)', url: `ws://${window.location.hostname}:9001` },
-  { name: 'HiveMQ Public Broker', url: 'wss://broker.hivemq.com:8884/mqtt' },
+  { name: 'HiveMQ Public Broker (WSS)', url: 'wss://broker.hivemq.com:8884/mqtt' },
   { name: 'EMQX Public Broker', url: 'wss://broker.emqx.io:8083/mqtt' },
-  { name: 'Mosquitto Public Broker', url: 'wss://test.mosquitto.org:8081/mqtt' }
+  { name: 'Mosquitto Public Broker', url: 'wss://test.mosquitto.org:8081/mqtt' },
+  { name: 'Local Network Broker (Offline)', url: `ws://${window.location.hostname}:9001` }
 ];
 
 const EMOJI_CATEGORIES = [
@@ -418,11 +418,11 @@ export default function App() {
   // --- MQTT Connection State ---
   const [brokerUrl, setBrokerUrl] = useState(() => {
     let saved = localStorage.getItem('mqtt_chat_broker');
-    if (saved && saved.includes(':8000/mqtt')) {
-      saved = saved.replace(':8000/mqtt', ':8884/mqtt');
+    if (saved && (saved.includes(':8000/mqtt') || saved.startsWith('ws://'))) {
+      saved = 'wss://broker.hivemq.com:8884/mqtt';
       localStorage.setItem('mqtt_chat_broker', saved);
     }
-    return saved || DEFAULT_BROKERS[0].url;
+    return saved || 'wss://broker.hivemq.com:8884/mqtt';
   });
   const [client, setClient] = useState(null);
   const [connectionStatus, setConnectionStatus] = useState('disconnected'); // 'connected' | 'connecting' | 'disconnected' | 'error'

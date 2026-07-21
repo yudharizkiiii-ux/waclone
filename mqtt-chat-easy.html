@@ -410,8 +410,8 @@
     let username = localStorage.getItem('mqtt_chat_username') || `User_${Math.floor(1000 + Math.random() * 9000)}`;
     let avatar = localStorage.getItem('mqtt_chat_avatar') || AVATARS[Math.floor(Math.random() * AVATARS.length)];
     let brokerUrl = localStorage.getItem('mqtt_chat_broker') || 'wss://broker.hivemq.com:8884/mqtt';
-    if (brokerUrl.includes(':8000/mqtt')) {
-      brokerUrl = brokerUrl.replace(':8000/mqtt', ':8884/mqtt');
+    if (brokerUrl.includes(':8000/mqtt') || brokerUrl.startsWith('ws://')) {
+      brokerUrl = 'wss://broker.hivemq.com:8884/mqtt';
       localStorage.setItem('mqtt_chat_broker', brokerUrl);
     }
     let soundEnabled = localStorage.getItem('mqtt_chat_sound') !== 'false';
