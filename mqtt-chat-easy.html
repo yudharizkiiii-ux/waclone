@@ -481,8 +481,11 @@
 
     // --- Real WebRTC Calling Actions ---
     let localStream = null;
+    let remoteStream = null;
     let peerConnection = null;
     let pendingCandidates = [];
+    let pendingOfferSdp = null;
+    let activeCallId = null;
     let ringtoneCtx = null;
     let ringtoneInterval = null;
     let partnerUsername = '';
@@ -519,9 +522,35 @@
       }
     }
 
+    function attachLocalStream() {
+      if (!localStream) return;
+      const localVideo = document.getElementById('local-video');
+      if (localVideo) {
+        localVideo.srcObject = localStream;
+        localVideo.play().catch(e => console.warn(e));
+      }
+    }
+
+    function attachRemoteStream() {
+      if (!remoteStream) return;
+      const remoteVideo = document.getElementById('remote-video');
+      if (remoteVideo) {
+        remoteVideo.srcObject = remoteStream;
+        remoteVideo.play().catch(e => console.warn(e));
+      }
+    }
+
     function setupPeerConnection() {
+      if (peerConnection && peerConnection.close) {
+        try { peerConnection.close(); } catch(e) {}
+      }
+
       const pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun2.l.google.com:19302' }
+        ]
       });
 
       pc.onicecandidate = (event) => {
@@ -529,16 +558,23 @@
           const payload = {
             type: 'candidate',
             candidate: event.candidate,
-            from: username
+            from: username,
+            callId: activeCallId
           };
           client.publish(`mqtt_chat/calls/${activeRoom}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
         }
       };
 
       pc.ontrack = (event) => {
-        const remoteVideo = document.getElementById('remote-video');
-        if (remoteVideo) {
-          remoteVideo.srcObject = event.streams[0];
+        if (event.streams && event.streams[0]) {
+          remoteStream = event.streams[0];
+          attachRemoteStream();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+          console.warn('ICE Connection State:', pc.iceConnectionState);
         }
       };
 
@@ -550,15 +586,17 @@
       callType = type;
       partnerUsername = targetUser;
       partnerAvatar = targetAv;
+      activeCallId = `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      pendingCandidates = [];
+      pendingOfferSdp = null;
+      remoteStream = null;
       callState = 'calling';
       updateCallUI();
 
       try {
         const constraints = { audio: true, video: type === 'video' };
         localStream = await navigator.mediaDevices.getUserMedia(constraints);
-        
-        const localVideo = document.getElementById('local-video');
-        if (localVideo) localVideo.srcObject = localStream;
+        attachLocalStream();
 
         const pc = setupPeerConnection();
         localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
@@ -571,13 +609,14 @@
           sdp: offer,
           from: username,
           avatar: avatar,
-          callType: type
+          callType: type,
+          callId: activeCallId
         };
         client.publish(`mqtt_chat/calls/${activeRoom}/${targetUser}`, JSON.stringify(payload), { qos: 1 });
       } catch (err) {
-        console.error(err);
+        console.error('Start call error:', err);
         alert('Gagal mengakses kamera/mikrofon.');
-        endCall();
+        endCall(true);
       }
     }
 
@@ -589,22 +628,21 @@
       try {
         const constraints = { audio: true, video: callType === 'video' };
         localStream = await navigator.mediaDevices.getUserMedia(constraints);
-        
-        setTimeout(() => {
-          const localVideo = document.getElementById('local-video');
-          if (localVideo) localVideo.srcObject = localStream;
-        }, 100);
+        attachLocalStream();
 
-        const offerSdp = peerConnection ? peerConnection.pendingOfferSdp : null;
+        const offerSdp = pendingOfferSdp;
         const pc = setupPeerConnection();
         localStream.getTracks().forEach(track => pc.addTrack(track, localStream));
 
-        await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+        if (offerSdp) {
+          await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+        }
 
-        // Add any ice candidates received before peer connection was active (must be AFTER setRemoteDescription)
-        pendingCandidates.forEach(candidate => {
-          pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(e => console.warn(e));
-        });
+        for (const candidate of pendingCandidates) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch(e) { console.warn(e); }
+        }
         pendingCandidates = [];
 
         const answer = await pc.createAnswer();
@@ -613,80 +651,109 @@
         const payload = {
           type: 'answer',
           sdp: answer,
-          from: username
+          from: username,
+          callId: activeCallId
         };
         client.publish(`mqtt_chat/calls/${activeRoom}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
+
+        setTimeout(() => {
+          attachLocalStream();
+          attachRemoteStream();
+        }, 150);
       } catch (err) {
-        console.error(err);
-        endCall();
+        console.error('Accept call error:', err);
+        alert('Gagal menerima panggilan.');
+        endCall(true);
       }
     }
 
     function endCall(sendSignal = true) {
       stopRingtone();
+      const targetPartner = partnerUsername;
+      const targetCallId = activeCallId;
+
       callState = 'idle';
       isAudioMuted = false;
       isVideoMuted = false;
-      updateCallUI();
+      activeCallId = null;
+      pendingOfferSdp = null;
 
       if (localStream) {
         localStream.getTracks().forEach(track => track.stop());
         localStream = null;
       }
+      remoteStream = null;
 
       const localVideo = document.getElementById('local-video');
       const remoteVideo = document.getElementById('remote-video');
       if (localVideo) localVideo.srcObject = null;
       if (remoteVideo) remoteVideo.srcObject = null;
 
-      if (peerConnection) {
+      if (peerConnection && peerConnection.close) {
         try { peerConnection.close(); } catch(e) {}
         peerConnection = null;
       }
 
       pendingCandidates = [];
+      updateCallUI();
 
-      if (sendSignal && client && client.connected && partnerUsername) {
+      if (sendSignal && client && client.connected && targetPartner) {
         const payload = {
           type: 'hangup',
-          from: username
+          from: username,
+          callId: targetCallId
         };
-        client.publish(`mqtt_chat/calls/${activeRoom}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
+        client.publish(`mqtt_chat/calls/${activeRoom}/${targetPartner}`, JSON.stringify(payload), { qos: 1 });
       }
     }
 
     async function handleCallSignal(data) {
       if (data.type === 'offer') {
         if (callState !== 'idle') {
-          const payload = { type: 'hangup', from: username, reason: 'busy' };
+          const payload = { type: 'hangup', from: username, reason: 'busy', callId: data.callId };
           client.publish(`mqtt_chat/calls/${activeRoom}/${data.from}`, JSON.stringify(payload), { qos: 1 });
           return;
         }
+        activeCallId = data.callId;
         partnerUsername = data.from;
         partnerAvatar = data.avatar || AVATARS[0];
         callType = data.callType;
+        pendingOfferSdp = data.sdp;
+        pendingCandidates = [];
+        remoteStream = null;
         callState = 'ringing';
         updateCallUI();
-        
-        peerConnection = { pendingOfferSdp: data.sdp };
         playRingtone();
       } else if (data.type === 'answer') {
-        if (peerConnection && callState === 'calling') {
+        if (data.callId && activeCallId && data.callId !== activeCallId) return;
+        if (callState === 'calling' && peerConnection) {
           callState = 'connected';
           updateCallUI();
           await peerConnection.setRemoteDescription(new RTCSessionDescription(data.sdp));
-          pendingCandidates.forEach(candidate => {
-            peerConnection.addIceCandidate(new RTCIceCandidate(candidate)).catch(e => console.warn(e));
-          });
+
+          for (const candidate of pendingCandidates) {
+            try {
+              await peerConnection.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch(e) { console.warn(e); }
+          }
           pendingCandidates = [];
+
+          setTimeout(() => {
+            attachLocalStream();
+            attachRemoteStream();
+          }, 150);
         }
       } else if (data.type === 'candidate') {
-        if (peerConnection && peerConnection.setRemoteDescription && peerConnection.remoteDescription) {
-          peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(e => console.warn(e));
+        if (data.callId && activeCallId && data.callId !== activeCallId) return;
+        if (peerConnection && peerConnection.remoteDescription && peerConnection.remoteDescription.type) {
+          try {
+            await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch(e) { console.warn(e); }
         } else {
           pendingCandidates.push(data.candidate);
         }
       } else if (data.type === 'hangup') {
+        if (data.callId && activeCallId && data.callId !== activeCallId) return;
         if (data.reason === 'busy') {
           alert(`${partnerUsername} sedang sibuk.`);
         }
@@ -760,6 +827,9 @@
           </div>
         `;
       }
+
+      attachLocalStream();
+      attachRemoteStream();
 
       // Control buttons
       const controlsContainer = document.getElementById('call-controls-container');

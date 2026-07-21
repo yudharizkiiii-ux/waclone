@@ -497,7 +497,10 @@ export default function App() {
   const remoteVideoRef = useRef(null);
   const peerConnection = useRef(null);
   const localStream = useRef(null);
+  const remoteStreamRef = useRef(null);
   const pendingCandidates = useRef([]);
+  const pendingOfferSdpRef = useRef(null);
+  const activeCallIdRef = useRef(null);
   const ringtoneRef = useRef(null);
 
   const messagesEndRef = useRef(null);
@@ -756,8 +759,16 @@ export default function App() {
 
   // Start peer connection setup
   const setupPeerConnection = (roomId) => {
+    if (peerConnection.current && peerConnection.current.close) {
+      try { peerConnection.current.close(); } catch(e) {}
+    }
+
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' }
+      ]
     });
 
     pc.onicecandidate = (event) => {
@@ -765,7 +776,8 @@ export default function App() {
         const payload = {
           type: 'candidate',
           candidate: event.candidate,
-          from: username
+          from: username,
+          callId: activeCallIdRef.current
         };
         client.publish(`mqtt_chat/calls/${roomId}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
       }
@@ -773,24 +785,40 @@ export default function App() {
 
     pc.ontrack = (event) => {
       console.log('Received remote track:', event.track.kind);
+      if (event.streams && event.streams[0]) {
+        remoteStreamRef.current = event.streams[0];
+      } else {
+        const newStream = remoteStreamRef.current || new MediaStream();
+        newStream.addTrack(event.track);
+        remoteStreamRef.current = newStream;
+      }
+
       if (remoteVideoRef.current) {
         remoteVideoRef.current.volume = isLoudspeakerOn ? 1.0 : 0.3;
-        if (remoteVideoRef.current.srcObject) {
-          remoteVideoRef.current.srcObject.addTrack(event.track);
-        } else {
-          if (event.streams && event.streams[0]) {
-            remoteVideoRef.current.srcObject = event.streams[0];
-          } else {
-            const newStream = new MediaStream();
-            newStream.addTrack(event.track);
-            remoteVideoRef.current.srcObject = newStream;
-          }
-        }
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+        remoteVideoRef.current.play().catch(e => console.warn(e));
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'closed') {
+        console.warn('ICE connection state:', pc.iceConnectionState);
       }
     };
 
     peerConnection.current = pc;
     return pc;
+  };
+
+  const attachStreamsToVideoElements = () => {
+    if (localVideoRef.current && localStream.current) {
+      localVideoRef.current.srcObject = localStream.current;
+      localVideoRef.current.play().catch(e => console.warn(e));
+    }
+    if (remoteVideoRef.current && remoteStreamRef.current) {
+      remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      remoteVideoRef.current.play().catch(e => console.warn(e));
+    }
   };
 
   // Initiate call
@@ -799,6 +827,10 @@ export default function App() {
     setPartnerUsername(targetUser);
     setPartnerAvatar(targetAv);
     setCallRoomId(activeRoom);
+    activeCallIdRef.current = `call_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    pendingCandidates.current = [];
+    pendingOfferSdpRef.current = null;
+    remoteStreamRef.current = null;
     setCallState('calling');
 
     try {
@@ -808,9 +840,8 @@ export default function App() {
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       localStream.current = stream;
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-      }
+      
+      setTimeout(attachStreamsToVideoElements, 100);
 
       const pc = setupPeerConnection(activeRoom);
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
@@ -823,13 +854,14 @@ export default function App() {
         sdp: offer,
         from: username,
         avatar: avatar,
-        callType: type
+        callType: type,
+        callId: activeCallIdRef.current
       };
       client.publish(`mqtt_chat/calls/${activeRoom}/${targetUser}`, JSON.stringify(payload), { qos: 1 });
     } catch (err) {
       console.error('Call initialization failed:', err);
       alert('Gagal mengakses kamera/mikrofon.');
-      endCall();
+      endCall(true);
     }
   };
 
@@ -845,24 +877,20 @@ export default function App() {
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       localStream.current = stream;
-      
-      // Delay setting srcObject slightly to make sure video element has rendered
-      setTimeout(() => {
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-        }
-      }, 100);
 
-      const offerSdp = peerConnection.current?.pendingOfferSdp;
+      const offerSdp = pendingOfferSdpRef.current;
       const pc = setupPeerConnection(callRoomId);
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
-      await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+      if (offerSdp) {
+        await pc.setRemoteDescription(new RTCSessionDescription(offerSdp));
+      }
 
-      // Add any ice candidates received before peer connection was active (must be AFTER setRemoteDescription)
-      pendingCandidates.current.forEach(candidate => {
-        pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(e => console.warn(e));
-      });
+      for (const candidate of pendingCandidates.current) {
+        try {
+          await pc.addIceCandidate(new RTCIceCandidate(candidate));
+        } catch(e) { console.warn(e); }
+      }
       pendingCandidates.current = [];
 
       const answer = await pc.createAnswer();
@@ -871,27 +899,38 @@ export default function App() {
       const payload = {
         type: 'answer',
         sdp: answer,
-        from: username
+        from: username,
+        callId: activeCallIdRef.current
       };
       client.publish(`mqtt_chat/calls/${callRoomId}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
+
+      setTimeout(attachStreamsToVideoElements, 150);
     } catch (err) {
       console.error('Accept call failed:', err);
-      endCall();
+      alert('Gagal menerima panggilan.');
+      endCall(true);
     }
   };
 
   // Decline/End Call
   const endCall = (sendSignal = true) => {
     stopRingtone();
+    const targetPartner = partnerUsername;
+    const targetRoomId = callRoomId;
+    const targetCallId = activeCallIdRef.current;
+
     setCallState('idle');
     setIsAudioMuted(false);
     setIsVideoMuted(false);
     setIsLoudspeakerOn(false);
+    activeCallIdRef.current = null;
+    pendingOfferSdpRef.current = null;
 
     if (localStream.current) {
       localStream.current.getTracks().forEach(track => track.stop());
       localStream.current = null;
     }
+    remoteStreamRef.current = null;
 
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = null;
@@ -900,21 +939,20 @@ export default function App() {
       remoteVideoRef.current.srcObject = null;
     }
 
-    if (peerConnection.current) {
-      if (peerConnection.current.close) {
-        peerConnection.current.close();
-      }
+    if (peerConnection.current && peerConnection.current.close) {
+      try { peerConnection.current.close(); } catch(e) {}
       peerConnection.current = null;
     }
 
     pendingCandidates.current = [];
 
-    if (sendSignal && client && connectionStatus === 'connected' && partnerUsername) {
+    if (sendSignal && client && connectionStatus === 'connected' && targetPartner) {
       const payload = {
         type: 'hangup',
-        from: username
+        from: username,
+        callId: targetCallId
       };
-      client.publish(`mqtt_chat/calls/${callRoomId}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
+      client.publish(`mqtt_chat/calls/${targetRoomId}/${targetPartner}`, JSON.stringify(payload), { qos: 1 });
     }
   };
 
@@ -926,36 +964,45 @@ export default function App() {
 
     if (data.type === 'offer') {
       if (callState !== 'idle') {
-        const payload = { type: 'hangup', from: username, reason: 'busy' };
+        const payload = { type: 'hangup', from: username, reason: 'busy', callId: data.callId };
         client.publish(`mqtt_chat/calls/${callingRoomId}/${data.from}`, JSON.stringify(payload), { qos: 1 });
         return;
       }
+      activeCallIdRef.current = data.callId;
       setPartnerUsername(data.from);
       setPartnerAvatar(data.avatar || AVATARS[0]);
       setCallType(data.callType);
+      pendingOfferSdpRef.current = data.sdp;
+      pendingCandidates.current = [];
+      remoteStreamRef.current = null;
       setCallState('ringing');
-      
-      if (!peerConnection.current) {
-        peerConnection.current = {};
-      }
-      peerConnection.current.pendingOfferSdp = data.sdp;
       playRingtone();
     } else if (data.type === 'answer') {
+      if (data.callId && activeCallIdRef.current && data.callId !== activeCallIdRef.current) return;
       if (peerConnection.current && callState === 'calling') {
         setCallState('connected');
         await peerConnection.current.setRemoteDescription(new RTCSessionDescription(data.sdp));
-        pendingCandidates.current.forEach(candidate => {
-          peerConnection.current.addIceCandidate(new RTCIceCandidate(candidate)).catch(e => console.warn(e));
-        });
+
+        for (const candidate of pendingCandidates.current) {
+          try {
+            await peerConnection.current.addIceCandidate(new RTCIceCandidate(candidate));
+          } catch(e) { console.warn(e); }
+        }
         pendingCandidates.current = [];
+
+        setTimeout(attachStreamsToVideoElements, 150);
       }
     } else if (data.type === 'candidate') {
-      if (peerConnection.current && peerConnection.current.setRemoteDescription && peerConnection.current.remoteDescription) {
-        peerConnection.current.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(e => console.warn(e));
+      if (data.callId && activeCallIdRef.current && data.callId !== activeCallIdRef.current) return;
+      if (peerConnection.current && peerConnection.current.remoteDescription && peerConnection.current.remoteDescription.type) {
+        try {
+          await peerConnection.current.addIceCandidate(new RTCIceCandidate(data.candidate));
+        } catch(e) { console.warn(e); }
       } else {
         pendingCandidates.current.push(data.candidate);
       }
     } else if (data.type === 'hangup') {
+      if (data.callId && activeCallIdRef.current && data.callId !== activeCallIdRef.current) return;
       if (data.reason === 'busy') {
         alert(`${partnerUsername} sedang sibuk.`);
       }
