@@ -758,7 +758,7 @@ export default function App() {
   };
 
   // Start peer connection setup
-  const setupPeerConnection = (roomId) => {
+  const setupPeerConnection = (roomId, targetPartnerUsername) => {
     if (peerConnection.current && peerConnection.current.close) {
       try { peerConnection.current.close(); } catch(e) {}
     }
@@ -779,7 +779,7 @@ export default function App() {
           from: username,
           callId: activeCallIdRef.current
         };
-        client.publish(`mqtt_chat/calls/${roomId}/${partnerUsername}`, JSON.stringify(payload), { qos: 1 });
+        client.publish(`mqtt_chat/calls/${roomId}/${targetPartnerUsername}`, JSON.stringify(payload), { qos: 1 });
       }
     };
 
@@ -843,7 +843,7 @@ export default function App() {
       
       setTimeout(attachStreamsToVideoElements, 100);
 
-      const pc = setupPeerConnection(activeRoom);
+      const pc = setupPeerConnection(activeRoom, targetUser);
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
       const offer = await pc.createOffer();
@@ -879,7 +879,7 @@ export default function App() {
       localStream.current = stream;
 
       const offerSdp = pendingOfferSdpRef.current;
-      const pc = setupPeerConnection(callRoomId);
+      const pc = setupPeerConnection(callRoomId, partnerUsername);
       stream.getTracks().forEach(track => pc.addTrack(track, stream));
 
       if (offerSdp) {
